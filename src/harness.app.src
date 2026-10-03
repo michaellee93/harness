@@ -1,0 +1,13 @@
+{application,
+ harness,
+ [{description, "An OTP application"},
+  {vsn, "0.1.0"},
+  {registered, []},
+  {mod, {harness_app, []}},
+  {applications, [kernel, stdlib, ssl, inets]},
+  {env, []},
+  {modules, [harness_app, harness_sup, openai]},
+  {licenses, ["Apache-2.0"]},
+  {links, []}]}
+
+.
