@@ -21,7 +21,7 @@ chat() ->
         Line ->
             Prompt = unicode:characters_to_binary(string:trim(Line)),
             case Prompt of
-                "" -> chat();
+                <<>> -> chat();
                 _ ->
                     gen_server:cast(agent, {user, message, self(), Prompt}),
                     receive_messages(),
@@ -36,6 +36,9 @@ receive_messages() ->
             receive_messages();
         {msg, done} ->
             io:format("~n");
+        {msg, tool, ToolName} -> 
+           io:format("~nCalling tool \"~p\"~n", [ToolName]),
+            receive_messages();
         Other ->
             io:format("~nUnexpected message: ~p~n", [Other])
     after 120000 ->
