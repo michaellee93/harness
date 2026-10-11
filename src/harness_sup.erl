@@ -31,11 +31,14 @@ init([]) ->
       period => 1},
   ChildSpecs =
     [#{id => agent,                         % Identifies this child to the supervisor.
-       start => {agent, start_link, [[]]},  % Starts agent:start_link([]).
+       start =>
+         {agent,
+          start_link,
+          [#{instructions => <<"You are BLIMPY BLIMEY GUVNER">>}]},  % Starts agent:start_link(#{...}).
        restart => permanent,                % Restarts the agent whenever it exits.
        shutdown => 5000,                    % Allows five seconds for graceful shutdown.
        type => worker,                      % Marks the child as a worker process.
-       modules => [agent]}],                 % Names the module implemented by this child.
+       modules => [agent]}],                % Names the module implemented by this child.
   {ok, {SupFlags, ChildSpecs}}.
 
 %% internal functions

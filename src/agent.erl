@@ -7,7 +7,7 @@
 start_link(Opts) ->
   gen_server:start_link({local, ?MODULE}, ?MODULE, Opts, []).
 
-init([]) ->
+init(Opts) ->
   case os:getenv("OPENAI_API_KEY") of
     false ->
       {stop, missing_api_key};
@@ -15,6 +15,11 @@ init([]) ->
       {ok,
        #{api_key => Key,
          model => <<"gpt-6-luna">>,
+         instructions =>
+           maps:get(instructions,
+                    Opts,
+                    <<"You are a personal agent. Assist your users with whatever they "
+                      "ask you to do">>),
          pending => [],
          tool_calls => #{},
          tool_call_results => [],
@@ -42,6 +47,7 @@ dispatch_tool(#{<<"name">> := Name,
 
 call_openai(#{api_key := Key,
               model := Model,
+              instructions := Instructions,
               tool_call_results := ToolResults,
               pending := Pending,
               message_history := Messages} =
@@ -49,6 +55,7 @@ call_openai(#{api_key := Key,
   FullMessages = lists:append([Pending, ToolResults, Messages]),
   {ok, RequestPid} =
     openai:responses(#{model => Model,
+                       instructions => Instructions,
                        input =>
                          lists:append([msg_to_content(Msg) || Msg <- lists:reverse(FullMessages)]),
                        tools => [weather:tool()] ++ computer:tool()},
@@ -65,9 +72,8 @@ call_openai(#{api_key := Key,
 handle_cast({user, message, _From, Msg}, #{api_call := in_progress} = State) ->
   Pending = maps:get(pending, State, []),
   {noreply, State#{pending => [{user, Msg} | Pending]}};
-handle_cast({user, message, From, Msg}, #{message_history := MsgHistory} = State) ->
-  NewHistory = [{user, Msg} | MsgHistory],
-  call_openai(State#{reply_to => From, message_history => NewHistory});
+handle_cast({user, message, From, Msg}, #{pending := Pending} = State) ->
+  call_openai(State#{reply_to => From, pending => [{user, Msg} | Pending]});
 handle_cast(_Msg, State) ->
   {noreply, State}.
 

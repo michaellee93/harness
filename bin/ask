@@ -1,7 +1,6 @@
 #!/usr/bin/env escript
 %%! -pa _build/default/lib/harness/ebin
 
-
 main(_Args) ->
     case application:ensure_all_started(harness) of
         {ok, _Started} ->
@@ -34,13 +33,13 @@ receive_messages() ->
         {msg, delta, Text} ->
             io:put_chars(Text),
             receive_messages();
+        {msg, tool, ToolName} ->
+            io:format("~nCalling tool \"~p\"~n", [ToolName]),
+            receive_messages();
         {msg, done} ->
             io:format("~n");
-        {msg, tool, ToolName} -> 
-           io:format("~nCalling tool \"~p\"~n", [ToolName]),
-            receive_messages();
-        Other ->
-            io:format("~nUnexpected message: ~p~n", [Other])
+        {msg, error, Reason} ->
+            io:format("~nRequest failed: ~p~n", [Reason])
     after 120000 ->
         io:format("Timed out waiting for response.~n"),
         halt(1)
