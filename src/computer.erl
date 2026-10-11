@@ -16,7 +16,7 @@ tool() ->
 bash(Command) when is_binary(Command) ->
   Port = open_port({spawn_executable, "/bin/bash"},
                    [binary, exit_status, use_stdio, stderr_to_stdout,
-                    {args, ["-c", binary_to_list(Command)]}]),
+                    {args, ["-c", unicode:characters_to_list(Command)]}]),
   collect_output(Port, []).
 
 collect_output(Port, Chunks) ->

@@ -17,7 +17,7 @@ tool() ->
   ?WEATHER_TOOL.
 
 get_weather(City) when is_binary(City) ->
-  Location = uri_string:quote(binary_to_list(City)),
+  Location = uri_string:quote(unicode:characters_to_list(City)),
   Url = "https://wttr.in/" ++ Location ++ "?format=3",
   case httpc:request(get, {Url, []}, [{timeout, 10000}], [{body_format, binary}]) of
     {ok, {{_Version, 200, _Reason}, _Headers, Body}} ->
