@@ -112,7 +112,7 @@ handle_info({openai,
              #{<<"item">> := #{<<"type">> := <<"function_call">>} = Item}},
             #{request_pid := Pid} = State) ->
   {noreply, dispatch_tool(Item, State)};
-handle_info({openai, _Pid, event, {response, failure}, Data}, State) ->
+handle_info({openai, _Pid, event, {response, failed}, Data}, State) ->
   io:format("TODO: handle error [~p]~n", [Data]),
   {noreply, State#{}};
 handle_info({openai, _Pid, event, {response, incomplete}, Data}, State) ->
