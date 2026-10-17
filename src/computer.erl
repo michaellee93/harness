@@ -1,6 +1,6 @@
 -module(computer).
 
--export([tool/0, bash/1]).
+-export([tool/0, bash/2]).
 
 tool() ->
   [#{type => <<"function">>,
@@ -13,10 +13,24 @@ tool() ->
          additionalProperties => false},
      strict => true}].
 
-bash(Command) when is_binary(Command) ->
-  Port = open_port({spawn_executable, "/bin/bash"},
-                   [binary, exit_status, use_stdio, stderr_to_stdout,
-                    {args, ["-c", unicode:characters_to_list(Command)]}]),
+bash(Command, OnCleanup) when is_binary(Command) ->
+  Port =
+    open_port({spawn_executable, os:find_executable("unshare")},
+              [binary,
+               exit_status,
+               use_stdio,
+               stderr_to_stdout,
+               {args,
+                ["--user",
+                 "--map-current-user",
+                 "--pid",
+                 "--fork",
+                 "--kill-child",
+                 "bash",
+                 "-c",
+                 unicode:characters_to_list(Command)]}]),
+  {os_pid, OsPid} = erlang:port_info(Port, os_pid),
+  OnCleanup(fun() -> os:cmd("kill -9 " ++ integer_to_list(OsPid)) end),
   collect_output(Port, []).
 
 collect_output(Port, Chunks) ->

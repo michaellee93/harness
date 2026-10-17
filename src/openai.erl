@@ -1,13 +1,81 @@
 -module(openai).
 
--export([responses/2, models/1, cancel/1]).
+-export([responses/2, models/1, cancel/1, output/1]).
 
+-export_type([request/0, options/0, message/0, event_type/0, error_reason/0, item/0, output/0]).
+
+-type item() :: message | 
+  {function_call, CallId :: binary(), Name :: binary(), Args :: binary()} | 
+  {other, Type :: binary()}.
+
+-spec item(json()) -> item().
+item(#{<<"item">> :=#{<<"type">> := <<"message">>}})->
+  message;
+item(#{<<"item">> := #{<<"type">> := <<"function_call">>, <<"call_id">> := CallId, <<"name">> := Name} = I})->
+  {function_call, CallId, Name, maps:get(<<"arguments">>, I, <<>>)};
+item(#{<<"item">>:=#{<<"type">> := Type}})->
+  {other, Type}.
+
+-type output() :: {text, binary()} |
+  {function_call, CallId :: binary(), Name :: binary(), Args :: binary()} |
+  {other, Type :: binary()}.
+
+%% The output items of a completed response, oldest first.
+-spec output(json()) -> [output()].
+output(#{<<"output">> := Items}) when is_list(Items) ->
+  lists:append([output_item(I) || I <- Items]);
+output(_) ->
+  [].
+
+output_item(#{<<"type">> := <<"message">>, <<"content">> := Content}) ->
+  [{text, T} || #{<<"type">> := <<"output_text">>, <<"text">> := T} <- Content];
+output_item(#{<<"type">> := <<"function_call">>, <<"call_id">> := CallId, <<"name">> := Name} = I) ->
+  [{function_call, CallId, Name, maps:get(<<"arguments">>, I, <<>>)}];
+output_item(#{<<"type">> := Type}) ->
+  [{other, Type}].
+
+-type request() :: pid().
+-type headers() :: [{string(), string()}].
+-type options() ::
+  #{api_key => binary() | string(),
+    base_url => binary() | string(),
+    receiver => pid(),
+    stream => boolean(),
+    timeout => timeout(),
+    headers => headers()}.
+%% Decoded JSON, or the raw binary if it failed to decode.
+-type json() :: json:decode_value() | binary().
+
+-type event_suffix() :: atom() | {annotation, added} | {unknown, binary()}.
+-type event_type() ::
+  {response, atom()} |
+  {response, atom(), event_suffix() | binary()} |
+  {unknown, binary()}.
+
+-type error_reason() ::
+  cancelled |
+  {http_error, integer(), binary()} |
+  {httpc, term()} |
+  {request_crash, error | exit | throw, term(), erlang:stacktrace()} |
+  {unexpected, term()}.
+
+-type message() ::
+  {openai, request(), started | stream_end, headers()} |
+  {openai, request(), stream_done, ok} |
+  {openai, request(), event, event_type(), json()} |
+  {openai, request(), event, {response, output_item, added | done}, item()} |
+  {openai, request(), done, json()} |
+  {openai, request(), error, error_reason()}.
+
+-spec responses(json:encode_value(), options()) -> {ok, request()} | {error, missing_api_key | invalid_receiver}.
 responses(Params, Options) ->
   start_request(post, <<"/v1/responses">>, Params, Options).
 
+-spec models(options()) -> {ok, request()} | {error, missing_api_key | invalid_receiver}.
 models(Options) ->
   start_request(get, <<"/v1/models">>, undefined, Options).
 
+-spec cancel(request()) -> ok | {error, not_found}.
 cancel(RequestPid) when is_pid(RequestPid) ->
   case is_process_alive(RequestPid) of
     true ->
@@ -54,7 +122,7 @@ request_process(Parent, Receiver, ApiKey, Method, Path, Body, Options) ->
       {ok, HttpRef} ->
         request_loop(HttpRef, Receiver, Options, <<>>, ParentMonitor, false);
       {error, Reason} ->
-        notify(Receiver, self(), {error, Reason})
+        notify(Receiver, self(), {error, {httpc, Reason}})
     end
   catch
     Class:CatchReason:Stacktrace ->
@@ -124,20 +192,18 @@ handle_result(Receiver, {{_, Status, _}, _Headers, Body})
 handle_result(Receiver, {StatusLine, _Headers, Body}) ->
   notify(Receiver, self(), {error, {http_error, status_code(StatusLine), Body}});
 handle_result(Receiver, {error, Reason}) ->
-  notify(Receiver, self(), {error, Reason});
+  notify(Receiver, self(), {error, {httpc, Reason}});
 handle_result(Receiver, Other) ->
   notify(Receiver, self(), {error, {unexpected, Other}}).
-
+notify(Receiver, RequestPid, {event, {response, output_item, Suff}, Data}) ->
+  Receiver ! message(RequestPid, {event, {response, output_item, Suff}, item(Data)}),
+  ok;
 notify(Receiver, RequestPid, Message) ->
   Receiver ! message(RequestPid, Message),
   ok.
 
 message(RequestPid, {started, Headers}) ->
   {openai, RequestPid, started, Headers};
-message(RequestPid, {delta, Text}) ->
-  {openai, RequestPid, delta, Text};
-message(RequestPid, {tool_call, ToolCall}) ->
-  {openai, RequestPid, tool_call, ToolCall};
 message(RequestPid, {stream_done, Reason}) ->
   {openai, RequestPid, stream_done, Reason};
 message(RequestPid, {stream_end, Headers}) ->

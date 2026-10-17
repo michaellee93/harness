@@ -1,0 +1,276 @@
+-module(harness).
+
+-export([main/1]).
+
+-type state() :: #{conv := agent:conv() | none}.
+
+main(_Args) ->
+  ok = shell:start_interactive({noshell, raw}),
+  io:setopts([binary]),
+
+  case application:ensure_all_started(harness) of
+    {ok, _Started} ->
+      process_flag(trap_exit, true),
+      {ok, ViewPid} = create_view(),
+      {ok, ModelPid} = create_model(ViewPid),
+      Reader = spawn_link(fun() -> read_loop(ModelPid) end),
+      Reason = wait(Reader),
+      shell:start_interactive({noshell, cooked}),
+      report(Reason);
+    {error, Reason} ->
+      io:format(standard_error, "Could not start harness: ~p~n", [Reason]),
+      shell:start_interactive({noshell, cooked}),
+      halt(1)
+  end.
+
+report(normal) ->
+  ok;
+report(Reason) ->
+  io:format(standard_error, "reader crashed: ~p\r~n", [Reason]).
+
+wait(Reader) ->
+  receive
+    {'EXIT', _Pid, Reason} ->
+      exit(Reader, kill),
+      Reason
+  end.
+
+map_input(<<127>>) ->
+  {key, backspace};
+map_input(<<10>>) ->
+  {key, enter};
+map_input(<<13>>) ->
+  {key, enter};
+map_input(<<27, "[A">>) ->
+  {key, up};
+map_input(<<27, "[B">>) ->
+  {key, down};
+map_input(<<27, "[C">>) ->
+  {key, right};
+map_input(<<27, "[D">>) ->
+  {key, left};
+map_input(Chars) ->
+  {text, Chars}.
+
+read_loop(ModelPid) ->
+  case io:get_chars("", 1) of
+    eof ->
+      ok;
+    {error, Reason} ->
+      exit({io_error, Reason});
+    <<27>> ->
+      % TODO: fix. BAD - should parse until we get a terminating byte
+      Seq = io:get_chars("", 2),
+      ModelPid ! map_input(<<27, Seq/binary>>),
+      read_loop(ModelPid);
+    Chars ->
+      ModelPid ! map_input(Chars),
+      read_loop(ModelPid)
+  end.
+
+run_effect(quit) ->
+  exit(normal);
+run_effect(unqueue) ->
+  gen_server:cast(agent, {user, unqueue, self()});
+run_effect({send_agent_msg, Text}) ->
+  gen_server:cast(agent, {user, message, self(), unicode:characters_to_binary(Text)}).
+
+update({conv, NewConv}, #{conv:=ConvState}=State)->
+  Conv = case ConvState of 
+    none -> NewConv;
+    OldConv -> maps:merge(OldConv, NewConv)
+  end,
+  {State#{conv=>Conv},[]};
+update({unqueued, []}, State)->
+  {State, []};
+update({unqueued, Unqueued}, State)->
+  Taken = iolist_to_binary(lists:join(<<"\n">>, [M || {user, M} <- Unqueued])),
+  {State#{text => Taken}, []};
+update({text, Chars}, State) ->
+  Text = maps:get(text, State, <<"">>),
+  {State#{text => <<Text/binary, Chars/binary>>}, []};
+update({key, backspace}, State) ->
+  case maps:get(text, State, <<"">>) of
+    <<"">> ->
+      {State, []};
+    Text ->
+      {State#{text => string:slice(Text, 0, string:length(Text) - 1)}, []}
+  end;
+update({key, enter}, State0) ->
+  State = clear_error(State0),
+  case maps:get(text, State, <<"">>) of
+    <<"">> ->
+      {State, []};
+    <<"/", Cmd/binary>> ->
+      command(Cmd, State);
+    Text ->
+      {State#{text => <<"">>}, [{send_agent_msg, Text}]}
+  end;
+update({key, up}, State) ->
+  command(<<"unqueue">>, State);
+update({key, _}, State) ->
+  {State, []}.
+
+-spec loop(pid(), state())->no_return().
+loop(ViewPid, State) ->
+  receive
+    Msg ->
+      {NewState, Effects} = update(Msg, State),
+      lists:foreach(fun run_effect/1, Effects),
+      ViewPid ! {draw, NewState},
+      loop(ViewPid, NewState)
+  end.
+
+-spec render(state()) -> dynamic().
+render(#{conv := none} = State) ->
+  ["\e[2J\e[H", render_prompt(State)];
+render(#{conv := Conv} = State) ->
+  #{history := History,
+    pending := Pending,
+    streaming := Streaming,
+    tools := Tools,
+    phase := Phase,
+    error := ConvError} = Conv,
+  ["\e[2J\e[H",
+   [render_entry(E) || E <- lists:reverse(Streaming ++ History)],
+   render_phase(Phase, Tools),
+   render_pending(Pending),
+   render_error(ConvError),
+   render_error(maps:get(last_error, State, none)),
+   render_prompt(State)].
+
+render_prompt(State) ->
+  [<<"> ">>,  crlf(maps:get(text, State, <<"">>))].
+
+render_entry({tool_result, _CallId, Result}) ->
+  render_message({tool_result, preview(Result)});
+render_entry({tool_call, _CallId, Name, Args}) ->
+  render_message({tool_call, tool_summary(Name, Args)});
+render_entry({Role, Text}) ->
+  render_message({Role, Text}).
+
+%% args are <<>> until output_item.done fills them in
+tool_summary(Name, <<>>) ->
+  Name;
+tool_summary(<<"bash">> = Name, Args) ->
+  [Name, <<" $ ">>, short(arg(<<"command">>, Args))];
+tool_summary(<<"get_weather">> = Name, Args) ->
+  [Name, <<" ">>, arg(<<"city">>, Args)];
+tool_summary(Name, Args) ->
+  [Name, <<" ">>, short(Args)].
+
+arg(Key, Args) ->
+  try json:decode(Args) of
+    #{Key := Value} when is_binary(Value) ->
+      Value;
+    _ ->
+      Args
+  catch
+    _:_ ->
+      Args
+  end.
+
+%% first line, at most 80 characters
+short(Text) ->
+  [Line | Rest] = string:split(Text, <<"\n">>),
+  case Rest =/= [] orelse string:length(Line) > 80 of
+    true ->
+      [string:slice(Line, 0, 80), <<"…"/utf8>>];
+    false ->
+      Line
+  end.
+
+%% the first few lines of a tool result, each cut to 80 characters
+preview(Text) ->
+  Lines = string:split(string:trim(Text, trailing), <<"\n">>, all),
+  {Shown, Hidden} = lists:split(min(3, length(Lines)), Lines),
+  More =
+    case length(Hidden) of
+      0 ->
+        [];
+      N ->
+        [[<<"… "/utf8>>, integer_to_binary(N), <<" more lines">>]]
+    end,
+  lists:join(<<"\n  ">>, [short(L) || L <- Shown] ++ More).
+
+render_phase(idle, _Tools) ->
+  [];
+render_phase(streaming, _Tools) ->
+  <<"Working\r\n">>;
+render_phase(awaiting_tools, Tools) ->
+  [<<"Running: ">>, lists:join(<<", ">>, Tools), <<"\r\n">>].
+
+render_pending([]) ->
+  [];
+render_pending(Pending) ->
+  [lists:join(<<"\r\n">>, [<<"Queued:">> | [crlf(Msg) || {user, Msg} <- lists:reverse(Pending)]]),
+   <<"\r\n">>].
+
+render_error(none) ->
+  [];
+render_error(Reason) ->
+  [<<"Error: ">>, error_to_binary(Reason), <<"\r\n">>].
+
+-spec latest_draw(state()) -> state().
+latest_draw(State) ->
+  receive
+    {draw, NewerState} ->
+      latest_draw(NewerState)
+  after 0 ->
+    State
+  end.
+
+view() ->
+  io:put_chars(render(#{conv=>none})),
+  view_loop().
+
+view_loop() ->
+  receive
+    {draw, State} ->
+      NewState = latest_draw(State),
+      io:put_chars(render(NewState)),
+      view_loop()
+  end.
+
+create_model(ViewPid) ->
+  Pid = spawn_link(fun() -> 
+                       gen_server:cast(agent, {subscribe, self()}),
+                       loop(ViewPid, #{conv => none}) end),
+  register(model, Pid),
+  {ok, Pid}.
+
+create_view() ->
+  Pid = spawn_link(fun view/0),
+  register(view, Pid),
+  {ok, Pid}.
+
+command(<<"quit">>, State) ->
+  {State#{text => <<"">>}, [quit]};
+command(<<"unqueue">>, State) ->
+  {State#{text => <<"">>}, [unqueue]};
+command(Cmd, State) when is_binary(Cmd) ->
+  {State#{last_error => {no_command, Cmd}}, []}.
+
+render_message({Role, Text}) ->
+  [role_name(Role), <<": ">>, crlf(Text), <<"\r\n\r\n">>].
+
+crlf(Text) ->
+  string:replace(Text, <<"\n">>, <<"\r\n">>, all).
+
+role_name(user) ->
+  <<"You">>;
+role_name(assistant) ->
+  <<"Agent">>;
+role_name(tool_call) ->
+  <<"Tool Call">>;
+role_name(tool_result) ->
+  <<"Result">>.
+
+clear_error(State) ->
+  maps:remove(last_error, State).
+
+error_to_binary({no_command, Cmd}) when is_binary(Cmd) ->
+  <<"no ", Cmd/binary, " command">>;
+error_to_binary(E) ->
+  unicode:characters_to_binary(
+    io_lib:format("~0tp", [E])).
