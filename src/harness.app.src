@@ -4,7 +4,7 @@
   {vsn, "0.1.0"},
   {registered, []},
   {mod, {harness_app, []}},
-  {applications, [kernel, stdlib, ssl, inets]},
+  {applications, [kernel, stdlib, ssl, inets, mnesia]},
   {env, []},
   {modules, [agent, computer, harness_app, harness_sup, openai, run, weather]},
   {licenses, ["Apache-2.0"]},

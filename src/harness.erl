@@ -7,6 +7,7 @@
 main(_Args) ->
   ok = shell:start_interactive({noshell, raw}),
   io:setopts([binary]),
+  application:set_env(mnesia, dir, "./data"),
 
   case application:ensure_all_started(harness) of
     {ok, _Started} ->

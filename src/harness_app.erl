@@ -10,9 +10,19 @@
 -export([start/2, stop/1]).
 
 start(_StartType, _StartArgs) ->
+    ok = setup_mnesia(),
+    ok = conversation:create_tables(),
+    ok = conversation:wait_for_tables(),
     harness_sup:start_link().
 
 stop(_State) ->
     ok.
 
 %% internal functions
+setup_mnesia() -> 
+  case mnesia:change_table_copy_type(schema, node(), disc_copies) of 
+    {atomic, ok} -> ok;
+    {aborted, {already_exists, schema, _, disc_copies}} -> ok;
+    Other -> {error, Other}
+  end.
+
