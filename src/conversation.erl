@@ -1,6 +1,6 @@
 -module(conversation).
 
--export([append/3, load/1, create_tables/0, wait_for_tables/0, claim/1, new_id/0, create/3]).
+-export([append/3, load/1, create_tables/0, wait_for_tables/0, claim/1, new_id/0, create/3, release/2, held/0]).
 
 -record(entry, {key, item}).
 -record(conversation, {id, next_seq, model_kind, instructions, base_commit, patch, owner}).
@@ -133,3 +133,25 @@ claim(Id) ->
 to_map(#conversation{id = Id, model_kind = Model, instructions = Instructions}) -> 
   #{id => Id, model => Model, instructions => Instructions}.
 
+
+release(Id, Epoch) -> 
+  case mnesia:transaction(fun() -> 
+                              Node = node(),
+                              case mnesia:read(conversation, Id, write) of 
+                                [#conversation{owner = {Node, Epoch}} = C] -> 
+                                  mnesia:write(C#conversation{ owner = {none, Epoch} }),
+                                  Epoch;
+                                [_] -> mnesia:abort(not_owner);
+                                [] -> mnesia:abort(not_found)
+                              end
+
+                          end) of 
+    {atomic, T} -> {ok, T};
+    {aborted,Reason} -> {error, Reason}
+  end.
+
+held() ->
+  mnesia:dirty_select(conversation,
+    [{#conversation{id = '$1', owner = {'$2', '_'}, _ = '_'},
+      [{'=/=', '$2', none}],
+      [{{'$1', '$2'}}]}]).

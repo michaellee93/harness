@@ -29,7 +29,7 @@
 -type turn() :: idle | active_turn().
 -type entry() :: {user, term()} | {assistant, term()} | {tool_result, term(), term()}.
 
--type message() :: {user, message, pid(), binary()} | {subscribe, pid()} | {user, unqueue, pid()}.
+-type message() :: {user, message, pid(), binary()} | {subscribe, pid()} | {user, unqueue, pid()} | resume.
 -type state(Turn) ::
   #{api_key := term(),
     model := binary(),
@@ -57,6 +57,8 @@
 cast({user, message, From, Msg}, #{turn := idle, pending := Pending} = State) ->
   NewState = State#{pending => [{user, Msg} | Pending]},
   call_llm(NewState);
+cast(resume, #{turn:=idle}=State) ->
+  call_llm(State);
 cast({user, message, _From, Msg}, #{pending := Pending} = State) ->
   State#{pending => [{user, Msg} | Pending]};
 cast({user, unqueue, From}, #{pending := Pending} = State) ->
@@ -79,7 +81,7 @@ tools_in_progress(_) ->
 start_link(#{conv_id := Id}=Opts) ->
   gen_server:start_link({via, global, {?MODULE, Id}}, ?MODULE, Opts, []).
 
--spec init(#{conv_id := binary()})->{ok, state()} | {stop, missing_api_key}.
+-spec init(#{conv_id := binary(), revive => boolean()})->{ok, state()} | {stop, missing_api_key} | ignore.
 init(#{conv_id:=Id}=Opts) ->
   case os:getenv("OPENAI_API_KEY") of
     false ->
@@ -101,7 +103,17 @@ init(#{conv_id:=Id}=Opts) ->
          epoch => unsaved,
          error => none,
          subscribers => #{}},
-        {ok, load_existing_conversation(State)}
+         NewState = load_existing_conversation(State),
+         case unfinished(maps:get(input,NewState)) of 
+           true -> gen_server:cast(self(), resume),
+                   {ok, NewState};
+           false -> case maps:get(revive, Opts, false) of 
+                      true -> 
+                        release_ownership(NewState),
+                        ignore;
+                      false -> {ok, NewState} 
+                    end
+         end
   end.
 
 call_tool(Name, Args, OnCleanup) when is_binary(Args) ->
@@ -421,8 +433,6 @@ write_history(#{conv_id := Id, epoch := Epoch} = State, Entries) ->
   State.
 
 
-%% We died before every call got a result (shutdown mid-tool, crash, node killed).
-%% The API rejects a function_call with no output, so answer them here.
 interrupt_unanswered(#{input := Input} = State) ->
   Answered = [CallId || {tool_result, CallId, _} <- Input],
   Calls = [CallId || {assistant, Response} <- Input,
@@ -431,12 +441,20 @@ interrupt_unanswered(#{input := Input} = State) ->
                 || CallId <- Calls, not lists:member(CallId, Answered)],
                State).
 
-%% Keep finished results; unanswered calls are filled in by interrupt_unanswered on load.
 save_on_exit(_Reason, #{turn := #{phase := awaiting_tools, tool_results := Results}}=State)->
-  push_history(Results, State),
+  release_ownership(push_history(Results, State)),
   ok;
-save_on_exit(_Reason, _State)->
+save_on_exit(_Reason, State)->
+  release_ownership(State),
   ok.
+
+release_ownership(#{conv_id:=Id, epoch:=Epoch}) -> 
+  conversation:release(Id, Epoch).
+
+unfinished([{assistant, _} | _]) -> false;
+unfinished([_ | _]) -> true;
+unfinished([]) -> false.
+
 
 terminate(Reason, #{turn := Turn}=State)->
   cancel_tools(Turn),
