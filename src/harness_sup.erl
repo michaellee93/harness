@@ -33,11 +33,11 @@ init([]) ->
     [#{id => agent_sup,                         % Identifies this child to the supervisor.
        start =>
          {agent_sup,
-          start_link, []},                  % Starts agent_sup:start_link(#{...}).
-       restart => permanent,                % Restarts the agent whenever it exits.
-       shutdown => infinity,                    % Allows five seconds for graceful shutdown.
-       type => supervisor,                      % Marks the child as a worker process.
-       modules => [agent_sup]}],                % Names the module implemented by this child.
+          start_link, []},                  % Starts agent_sup:start_link().
+       restart => permanent,                % Restarts agent_sup whenever it exits.
+       shutdown => infinity,                % Gives agent_sup as long as it needs to stop its agents.
+       type => supervisor,                  % Marks the child as a supervisor.
+       modules => [agent_sup]}],            % Names the module implemented by this child.
   {ok, {SupFlags, ChildSpecs}}.
 
 %% internal functions

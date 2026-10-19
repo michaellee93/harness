@@ -2,7 +2,7 @@
 
 -behaviour(gen_server).
 
--export([start_link/1, init/1, handle_cast/2, handle_call/3, handle_info/2]).
+-export([start_link/1, init/1, handle_cast/2, handle_call/3, handle_info/2, terminate/2]).
 
 -define(TOOL_TIMEOUT, 30000).
 
@@ -85,6 +85,7 @@ init(#{conv_id:=Id}=Opts) ->
     false ->
       {stop, missing_api_key};
     Key ->
+       process_flag(trap_exit, true),
        State = #{api_key => Key,
          model => <<"gpt-6-luna">>,
          instructions =>
@@ -141,6 +142,8 @@ flush_to_history(#{pending := Pending, turn := Turn} = State) ->
 
 %% Entries are newest first. input is what goes to OpenAI, history is the subscriber view of it.
 -spec push_history([entry()], state()) -> state().
+push_history([], State) ->
+  State;
 push_history(Entries, #{input := Input, history := History} = State) ->
   NewState = write_history(State, Entries),
   NewState#{input => Entries ++ Input,
@@ -396,14 +399,15 @@ load_existing_conversation(#{conv_id := Id}=State) ->
     {ok, Epoch} -> 
       {ok, C, E} = conversation:load(Id),
       Input = lists:reverse(E),
-      State#{
+      Loaded = State#{
             epoch => Epoch,
             model => maps:get(model, C), 
             input => Input,
             instructions => maps:get(instructions, C),
             history => lists:append([lists:reverse(to_conv(N)) || N <- Input])
-           };
-    {error, not_found} -> 
+           },
+      interrupt_unanswered(Loaded);
+    {error, not_found} ->
       State;
     {error, Reason} -> exit(Reason)
   end.
@@ -416,3 +420,25 @@ write_history(#{conv_id := Id, epoch := Epoch} = State, Entries) ->
   {ok, _} = conversation:append(Id, Epoch, lists:reverse(Entries)),
   State.
 
+
+%% We died before every call got a result (shutdown mid-tool, crash, node killed).
+%% The API rejects a function_call with no output, so answer them here.
+interrupt_unanswered(#{input := Input} = State) ->
+  Answered = [CallId || {tool_result, CallId, _} <- Input],
+  Calls = [CallId || {assistant, Response} <- Input,
+                     {function_call, CallId, _, _} <- openai:output(Response)],
+  push_history([{tool_result, CallId, <<"interrupted">>}
+                || CallId <- Calls, not lists:member(CallId, Answered)],
+               State).
+
+%% Keep finished results; unanswered calls are filled in by interrupt_unanswered on load.
+save_on_exit(_Reason, #{turn := #{phase := awaiting_tools, tool_results := Results}}=State)->
+  push_history(Results, State),
+  ok;
+save_on_exit(_Reason, _State)->
+  ok.
+
+terminate(Reason, #{turn := Turn}=State)->
+  cancel_tools(Turn),
+  save_on_exit(Reason, State),
+  ok.

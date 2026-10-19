@@ -30,7 +30,7 @@ init([]) ->
   ChildSpecs =
     [#{id => agent,                         % Identifies this child to the supervisor.
        start =>{agent,start_link,[]},       % Starts agent:start_link(#{...}).
-       restart => transient,                % Restarts the agent only if it exits abnormally.
+       restart => temporary,                % Never restarted; whoever is watching reopens the conversation.
        shutdown => 5000,                    % Allows five seconds for graceful shutdown.
        type => worker,                      % Marks the child as a worker process.
        modules => [agent]}],                % Names the module implemented by this child.

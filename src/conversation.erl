@@ -1,6 +1,6 @@
 -module(conversation).
 
--export([new/2, append/3, load/1, create_tables/0, wait_for_tables/0, claim/1, new_id/0, create/3]).
+-export([append/3, load/1, create_tables/0, wait_for_tables/0, claim/1, new_id/0, create/3]).
 
 -record(entry, {key, item}).
 -record(conversation, {id, next_seq, model_kind, instructions, base_commit, patch, owner}).
@@ -66,26 +66,6 @@ create(Id, #{model := Model, instructions := Instructions}, Entries) ->
 
                           end) of 
     {atomic, V} -> {ok, V};
-    {aborted, Reason} -> {error, Reason}
-  end.
-
-
-new(Id, #{model:= Model, instructions:=Instructions}) ->
-  case mnesia:transaction(fun()->
-                         case mnesia:read(conversation, Id, write) of 
-                           [] -> mnesia:write(#conversation{
-                                         id = Id,
-                                         model_kind = Model,
-                                         next_seq = 1,
-                                         base_commit = none,
-                                         instructions = Instructions,
-                                         patch = none,
-                                         owner = {node(), 1} 
-                                      });
-                           [_] -> mnesia:abort(id_taken)
-                         end
-                     end) of 
-    {atomic, _} -> Id;
     {aborted, Reason} -> {error, Reason}
   end.
 

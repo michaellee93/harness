@@ -8,6 +8,8 @@ main(Args) ->
   ok = shell:start_interactive({noshell, raw}),
   io:setopts([binary]),
   application:set_env(mnesia, dir, "./data"),
+  logger:remove_handler(default),
+  logger:add_handler(file, logger_std_h, #{config => #{file => "logs/harness.log"}}),
 
   case application:ensure_all_started(harness) of
     {ok, _Started} ->
@@ -20,6 +22,8 @@ main(Args) ->
       {ok, ModelPid} = create_model(ViewPid, ConvId),
       Reader = spawn_link(fun() -> read_loop(ModelPid) end),
       Reason = wait(Reader),
+      application:stop(harness),
+      application:stop(mnesia),
       shell:start_interactive({noshell, cooked}),
       report(Reason);
     {error, Reason} ->
