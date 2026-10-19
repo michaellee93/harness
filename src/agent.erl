@@ -34,6 +34,8 @@
   #{api_key := term(),
     model := binary(),
     instructions := binary(),
+    conv_id := binary(),
+    epoch := pos_integer() | unsaved,
     turn := Turn,
     subscribers := #{pid()=>reference()},
     input := [entry()],
@@ -58,12 +60,12 @@ cast({user, message, From, Msg}, #{turn := idle, pending := Pending} = State) ->
 cast({user, message, _From, Msg}, #{pending := Pending} = State) ->
   State#{pending => [{user, Msg} | Pending]};
 cast({user, unqueue, From}, #{pending := Pending} = State) ->
-  From ! {unqueued, lists:reverse(Pending)},
+  From ! {unqueued, self(), lists:reverse(Pending)},
   State#{pending => []};
 cast({subscribe, Pid}, #{subscribers:=Subscribers}=State) when is_map_key(Pid, Subscribers)->
   State;
 cast({subscribe, Pid}, #{subscribers:=Subscribers}=State)->
-  Pid ! {conv, conv(State)},
+  Pid ! {conv, self(), conv(State)},
   State#{subscribers => Subscribers#{Pid=>erlang:monitor(process, Pid)}};
 %% catchall
 cast(_Msg, State) ->
@@ -74,17 +76,16 @@ tools_in_progress(#{tool_calls := Calls}) ->
 tools_in_progress(_) ->
   false.
 
-start_link(Opts) ->
-  gen_server:start_link({local, ?MODULE}, ?MODULE, Opts, []).
+start_link(#{conv_id := Id}=Opts) ->
+  gen_server:start_link({via, global, {?MODULE, Id}}, ?MODULE, Opts, []).
 
--spec init(map())->{ok, state()} | {stop, missing_api_key}.
-init(Opts) ->
+-spec init(#{conv_id := binary()})->{ok, state()} | {stop, missing_api_key}.
+init(#{conv_id:=Id}=Opts) ->
   case os:getenv("OPENAI_API_KEY") of
     false ->
       {stop, missing_api_key};
     Key ->
-      {ok,
-       #{api_key => Key,
+       State = #{api_key => Key,
          model => <<"gpt-6-luna">>,
          instructions =>
            maps:get(instructions,
@@ -95,8 +96,11 @@ init(Opts) ->
          pending => [],
          input => [],
          history => [],
+         conv_id => Id,
+         epoch => unsaved,
          error => none,
-         subscribers => #{}}}
+         subscribers => #{}},
+        {ok, load_existing_conversation(State)}
   end.
 
 call_tool(Name, Args, OnCleanup) when is_binary(Args) ->
@@ -138,7 +142,8 @@ flush_to_history(#{pending := Pending, turn := Turn} = State) ->
 %% Entries are newest first. input is what goes to OpenAI, history is the subscriber view of it.
 -spec push_history([entry()], state()) -> state().
 push_history(Entries, #{input := Input, history := History} = State) ->
-  State#{input => Entries ++ Input,
+  NewState = write_history(State, Entries),
+  NewState#{input => Entries ++ Input,
          history => lists:append([lists:reverse(to_conv(E)) || E <- Entries]) ++ History}.
 
 -spec to_conv(entry()) -> [conv_entry()].
@@ -362,7 +367,7 @@ publish(OldState,#{subscribers:=Subs}=NewState) ->
   Changed = maps:filter(fun(K, V)-> V =/= maps:get(K,OldConv)  end, NewConv),
   case map_size(Changed) of 
     0 -> ok;
-    _ -> [P ! {conv, Changed} || P <- maps:keys(Subs)]
+    _ -> [P ! {conv, self(), Changed} || P <- maps:keys(Subs)]
   end,
   ok.
 
@@ -383,3 +388,31 @@ conv_turn(#{phase := Phase, streaming := Items, tool_calls := Calls}) ->
   {Phase,
    Items,
    [Name || #{name := Name} <- maps:values(Calls)]}.
+
+
+
+load_existing_conversation(#{conv_id := Id}=State) -> 
+  case conversation:claim(Id) of 
+    {ok, Epoch} -> 
+      {ok, C, E} = conversation:load(Id),
+      Input = lists:reverse(E),
+      State#{
+            epoch => Epoch,
+            model => maps:get(model, C), 
+            input => Input,
+            instructions => maps:get(instructions, C),
+            history => lists:append([lists:reverse(to_conv(N)) || N <- Input])
+           };
+    {error, not_found} -> 
+      State;
+    {error, Reason} -> exit(Reason)
+  end.
+
+
+write_history(#{conv_id := Id, epoch := unsaved}=State, Entries) -> 
+  {ok, {_, Epoch}} = conversation:create(Id, #{model => maps:get(model, State), instructions => maps:get(instructions, State)}, lists:reverse(Entries)),
+  State#{epoch => Epoch};
+write_history(#{conv_id := Id, epoch := Epoch} = State, Entries) -> 
+  {ok, _} = conversation:append(Id, Epoch, lists:reverse(Entries)),
+  State.
+

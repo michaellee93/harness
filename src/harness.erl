@@ -2,18 +2,22 @@
 
 -export([main/1]).
 
--type state() :: #{conv := agent:conv() | none}.
+-type state() :: #{conv := agent:conv() | none, agent => pid(), conv_id => binary() }.
 
-main(_Args) ->
+main(Args) ->
   ok = shell:start_interactive({noshell, raw}),
   io:setopts([binary]),
   application:set_env(mnesia, dir, "./data"),
 
   case application:ensure_all_started(harness) of
     {ok, _Started} ->
+      ConvId = case Args of 
+                 [Id] -> list_to_binary(Id);
+                 [] -> conversation:new_id()
+               end,
       process_flag(trap_exit, true),
       {ok, ViewPid} = create_view(),
-      {ok, ModelPid} = create_model(ViewPid),
+      {ok, ModelPid} = create_model(ViewPid, ConvId),
       Reader = spawn_link(fun() -> read_loop(ModelPid) end),
       Reason = wait(Reader),
       shell:start_interactive({noshell, cooked}),
@@ -26,8 +30,10 @@ main(_Args) ->
 
 report(normal) ->
   ok;
+report({normal, LastId}) ->
+  io:format("~nto resume session run\n\t\t\tharness ~ts~n", [LastId]);
 report(Reason) ->
-  io:format(standard_error, "reader crashed: ~p\r~n", [Reason]).
+  io:format(standard_error, "crashed: ~p\r~n", [Reason]).
 
 wait(Reader) ->
   receive
@@ -71,20 +77,35 @@ read_loop(ModelPid) ->
 
 run_effect(quit) ->
   exit(normal);
-run_effect(unqueue) ->
-  gen_server:cast(agent, {user, unqueue, self()});
-run_effect({send_agent_msg, Text}) ->
-  gen_server:cast(agent, {user, message, self(), unicode:characters_to_binary(Text)}).
+run_effect({quit, Id}) ->
+  exit({normal, Id});
+run_effect({unqueue, AgentPid}) ->
+  gen_server:cast(AgentPid, {user, unqueue, self()});
+run_effect({open_conversation, new}) -> 
+  run_effect({open_conversation, conversation:new_id()});
+run_effect({open_conversation, Id}) -> 
+  Pid = case agent_sup:start_agent(#{conv_id => Id}) of 
+          {ok, New} -> New;
+          {error, {already_started, P}} -> P 
+        end,
+  self() ! {agent_started, Id, Pid};
+run_effect({subscribe, AgentPid}) ->
+  gen_server:cast(AgentPid, {subscribe, self()});
+run_effect({send_agent_msg, AgentPid, Text}) ->
+  gen_server:cast(AgentPid, {user, message, self(), unicode:characters_to_binary(Text)}).
 
-update({conv, NewConv}, #{conv:=ConvState}=State)->
+
+update({agent_started, Id, Pid}, State)->
+  {State#{agent => Pid, conv_id => Id}, [{subscribe, Pid}]};
+update({conv, AgentPid, NewConv}, #{conv:=ConvState, agent := AgentPid}=State)->
   Conv = case ConvState of 
     none -> NewConv;
     OldConv -> maps:merge(OldConv, NewConv)
   end,
   {State#{conv=>Conv},[]};
-update({unqueued, []}, State)->
+update({unqueued, AgentPid, []}, #{agent:=AgentPid}=State)->
   {State, []};
-update({unqueued, Unqueued}, State)->
+update({unqueued, AgentPid, Unqueued}, #{agent:=AgentPid}=State)->
   Taken = iolist_to_binary(lists:join(<<"\n">>, [M || {user, M} <- Unqueued])),
   {State#{text => Taken}, []};
 update({text, Chars}, State) ->
@@ -105,7 +126,7 @@ update({key, enter}, State0) ->
     <<"/", Cmd/binary>> ->
       command(Cmd, State);
     Text ->
-      {State#{text => <<"">>}, [{send_agent_msg, Text}]}
+      {State#{text => <<"">>}, [{send_agent_msg, maps:get(agent, State), Text}]}
   end;
 update({key, up}, State) ->
   command(<<"unqueue">>, State);
@@ -233,9 +254,9 @@ view_loop() ->
       view_loop()
   end.
 
-create_model(ViewPid) ->
+create_model(ViewPid, ConvId) ->
   Pid = spawn_link(fun() -> 
-                       gen_server:cast(agent, {subscribe, self()}),
+                       run_effect({open_conversation, ConvId}),
                        loop(ViewPid, #{conv => none}) end),
   register(model, Pid),
   {ok, Pid}.
@@ -245,10 +266,17 @@ create_view() ->
   register(view, Pid),
   {ok, Pid}.
 
-command(<<"quit">>, State) ->
+command(<<"quit">>, #{conv := none}=State) ->
   {State#{text => <<"">>}, [quit]};
-command(<<"unqueue">>, State) ->
-  {State#{text => <<"">>}, [unqueue]};
+command(<<"quit">>, #{conv := #{history := History}, conv_id := Id}=State) ->
+  {State#{text => <<"">>}, [case History of 
+                              [] -> quit;
+                              _ -> {quit, Id}
+                            end]};
+command(<<"unqueue">>, #{agent := AgentPid}=State) ->
+  {State#{text => <<"">>}, [{unqueue, AgentPid}]};
+command(<<"new">>, State) ->
+  {State#{text => <<"">>}, [{open_conversation, new}]};
 command(Cmd, State) when is_binary(Cmd) ->
   {State#{last_error => {no_command, Cmd}}, []}.
 

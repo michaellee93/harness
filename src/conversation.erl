@@ -1,9 +1,9 @@
 -module(conversation).
 
--export([new/1, append/3, load/1, create_tables/0, wait_for_tables/0]).
+-export([new/2, append/3, load/1, create_tables/0, wait_for_tables/0, claim/1, new_id/0, create/3]).
 
 -record(entry, {key, item}).
--record(conversation, {id, next_seq, model_kind, base_commit, patch, owner}).
+-record(conversation, {id, next_seq, model_kind, instructions, base_commit, patch, owner}).
 
 wait_for_tables() -> 
   mnesia:wait_for_tables([entry, conversation], 30000).
@@ -34,10 +34,43 @@ create_tables() ->
 
 
 
+new_id() -> binary:encode_hex(crypto:strong_rand_bytes(8), lowercase).
+
+create(Id, #{model := Model, instructions := Instructions}, Entries) -> 
+  case mnesia:transaction(fun() -> 
+                         case mnesia:read(conversation, Id, write) of 
+                           [] -> 
+                                      Next = lists:foldl(fun(Item, S)->
+                                                            mnesia:write(#entry{
+                                                                           key = {Id, S},
+                                                                           item = Item 
+                                                                          }),
+                                                            S + 1
+                                                         end, 1, Entries),
+
+                                      mnesia:write(#conversation{
+                                         id = Id,
+                                         model_kind = Model,
+                                         next_seq = Next,
+                                         base_commit = none,
+                                         instructions = Instructions,
+                                         patch = none,
+                                         owner = {node(), 1} 
+                                      }),
 
 
-new(#{model:= Model}=Opts) ->
-  Id = binary:encode_hex(crypto:strong_rand_bytes(8), lowercase),
+                                      {Next, 1};
+
+                           [_] -> mnesia:abort(id_taken)
+                         end
+
+                          end) of 
+    {atomic, V} -> {ok, V};
+    {aborted, Reason} -> {error, Reason}
+  end.
+
+
+new(Id, #{model:= Model, instructions:=Instructions}) ->
   case mnesia:transaction(fun()->
                          case mnesia:read(conversation, Id, write) of 
                            [] -> mnesia:write(#conversation{
@@ -45,6 +78,7 @@ new(#{model:= Model}=Opts) ->
                                          model_kind = Model,
                                          next_seq = 1,
                                          base_commit = none,
+                                         instructions = Instructions,
                                          patch = none,
                                          owner = {node(), 1} 
                                       });
@@ -52,13 +86,12 @@ new(#{model:= Model}=Opts) ->
                          end
                      end) of 
     {atomic, _} -> Id;
-    {aborted, id_taken} -> new(Opts);
     {aborted, Reason} -> {error, Reason}
   end.
 
 
 % Messages should be sorted oldest to newest left to right
-append(Id, Epoch, Messages) -> mnesia:transaction(fun()->
+append(Id, Epoch, Messages) -> case mnesia:transaction(fun()->
                                                      H = case mnesia:read(conversation, Id, write) of 
                                                        [C] -> C;
                                                         _ -> mnesia:abort(not_found)
@@ -83,9 +116,11 @@ append(Id, Epoch, Messages) -> mnesia:transaction(fun()->
                                                      mnesia:write(H#conversation{
                                                                     next_seq = Next 
                                                                    }),
-                                                     Seq
-
-                               end).
+                                                     Next
+                               end) of 
+                                  {atomic, Next} -> {ok, Next};
+                                  {aborted, Reason} -> {error, Reason}
+                               end.
 
 load(Id) -> case mnesia:transaction(fun()->
                                    H = case mnesia:read(conversation, Id, write) of 
@@ -99,7 +134,22 @@ load(Id) -> case mnesia:transaction(fun()->
               {aborted, Reason} -> {error, Reason}
             end.
 
--spec to_map(record()) -> map().
-to_map(#conversation{id = Id, model_kind = Model}) -> 
-  #{id => Id, model => Model}.
+
+claim(Id) -> 
+  case mnesia:transaction(fun() -> 
+                              case mnesia:read(conversation, Id, write) of 
+                                [#conversation{owner = {_, Epoch}} = C] -> 
+                                  New = Epoch + 1,
+                                  mnesia:write(C#conversation{ owner = {node(), New} }),
+                                  New;
+                                [] -> mnesia:abort(not_found)
+                              end
+                          end) of 
+    {atomic, Epoch} -> {ok, Epoch};
+    {aborted, Reason} -> {error, Reason}
+  end.
+
+-spec to_map(tuple()) -> map().
+to_map(#conversation{id = Id, model_kind = Model, instructions = Instructions}) -> 
+  #{id => Id, model => Model, instructions => Instructions}.
 

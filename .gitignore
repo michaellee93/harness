@@ -19,3 +19,7 @@ logs
 rebar3.crashdump
 *~
 .env
+
+
+data
+Mnesia*
