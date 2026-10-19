@@ -4,39 +4,84 @@
 
 -type state() :: #{conv := agent:conv() | none, agent => pid(), conv_id => binary() }.
 
+
+cli_spec() -> 
+  #{
+    help => "a rustic agent harness",
+    arguments => [
+                  #{
+                    name => node_name,
+                    help => "The name of the erlang node the harness will run on",
+                    type => binary 
+                   },
+                  #{
+                    name => session,
+                    help => "A session you want to resume",
+                    type => binary,
+                    required => false
+                   },
+                  #{
+                    name => headless,
+                    long => "-headless",
+                    short => $l,
+                    help => "run the node without the tui",
+                    type => boolean,
+                    default => false,
+                    action => {store, true}
+                   }
+                 ]
+   }.
+
+
 main(Args) ->
+   case argparse:parse(Args, cli_spec(), #{progname => harness}) of
+       {ok, Opts, _, _} ->
+          start(Opts);
+       {error, Reason} ->
+          usage(Reason)
+   end.
+
+start(#{node_name:=Name}=Opts)->
+   start_node(Name),
+   case application:ensure_all_started(harness) of 
+     {ok, _} -> run(Opts);
+     {error, Reason} -> 
+              io:format(standard_error, "Could not start harness: ~p~n", [Reason]),
+              halt(1)
+   end.
+
+start_node(Name) ->
+   application:set_env(kernel, net_ticktime, 4),
+   {ok, _} = net_kernel:start(binary_to_atom(Name), #{name_domain => shortnames}),
+   application:set_env(mnesia, dir, "./data_" ++ binary_to_list(Name)),
+   logger:remove_handler(default),
+   logger:add_handler(file, logger_std_h, #{config => #{file => "logs/harness.log"}}).
+
+run(#{headless:=true})->
+  receive after infinity -> ok end;
+run(#{node_name := Name}=Opts)->
+  ConvId = maps:get(session, Opts, conversation:new_id()),
   ok = shell:start_interactive({noshell, raw}),
   io:setopts([binary]),
-  application:set_env(mnesia, dir, "./data"),
-  logger:remove_handler(default),
-  logger:add_handler(file, logger_std_h, #{config => #{file => "logs/harness.log"}}),
+  process_flag(trap_exit, true),
+  {ok, ViewPid} = create_view(),
+  {ok, ModelPid} = create_model(ViewPid, ConvId),
+  Reader = spawn_link(fun() -> read_loop(ModelPid) end),
+  Reason = wait(Reader),
+  application:stop(harness),
+  application:stop(mnesia),
+  shell:start_interactive({noshell, cooked}),
+  report(Reason, Name).
 
-  case application:ensure_all_started(harness) of
-    {ok, _Started} ->
-      ConvId = case Args of 
-                 [Id] -> list_to_binary(Id);
-                 [] -> conversation:new_id()
-               end,
-      process_flag(trap_exit, true),
-      {ok, ViewPid} = create_view(),
-      {ok, ModelPid} = create_model(ViewPid, ConvId),
-      Reader = spawn_link(fun() -> read_loop(ModelPid) end),
-      Reason = wait(Reader),
-      application:stop(harness),
-      application:stop(mnesia),
-      shell:start_interactive({noshell, cooked}),
-      report(Reason);
-    {error, Reason} ->
-      io:format(standard_error, "Could not start harness: ~p~n", [Reason]),
-      shell:start_interactive({noshell, cooked}),
-      halt(1)
-  end.
+usage(Reason) ->
+       io:format(standard_error, "~ts~n~n~ts", [argparse:format_error(Reason), 
+                               argparse:help(cli_spec(), #{progname => harness})]).
 
-report(normal) ->
+report(normal, _Name) ->
   ok;
-report({normal, LastId}) ->
-  io:format("~nto resume session run\n\t\t\tharness ~ts~n", [LastId]);
-report(Reason) ->
+report({normal, LastId}, Name) ->
+  io:format("~nto resume session run\n\t\t\tharness ~ts ~ts~n", [Name, LastId]);
+report(Reason, _Name) ->
   io:format(standard_error, "crashed: ~p\r~n", [Reason]).
 
 wait(Reader) ->

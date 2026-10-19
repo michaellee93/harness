@@ -22,4 +22,6 @@ rebar3.crashdump
 
 
 data
+data_*
 Mnesia*
+
