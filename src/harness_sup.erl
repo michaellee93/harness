@@ -26,18 +26,27 @@ start_link() ->
 %%                  modules => modules()}   % optional
 init([]) ->
   SupFlags =
-    #{strategy => one_for_all,
-      intensity => 0,
-      period => 1},
+    #{strategy => rest_for_one,              % restart in order e.g. if 2 crashes restart in positions >= 2
+      intensity => 3,
+      period => 5},
   ChildSpecs =
-    [#{id => agent_sup,                         % Identifies this child to the supervisor.
+    [#{id => agent_sup,                      % Identifies this child to the supervisor.
        start =>
          {agent_sup,
           start_link, []},                  % Starts agent_sup:start_link().
        restart => permanent,                % Restarts agent_sup whenever it exits.
        shutdown => infinity,                % Gives agent_sup as long as it needs to stop its agents.
        type => supervisor,                  % Marks the child as a supervisor.
-       modules => [agent_sup]}],            % Names the module implemented by this child.
+       modules => [agent_sup]},             % Names the module implemented by this child.
+
+     #{id => reviver,                     % Identifies this child to the supervisor.
+       start => {reviver,start_link, []}, % Starts reviver:start_link().
+       restart => permanent,              % Restarts reviver whenever it exits.
+       shutdown => 5000,                  % 5 seconds to shutdown 
+       type => worker,                    % Marks the child as a worker (gen_server).
+       modules => [reviver]}
+
+    ],            
   {ok, {SupFlags, ChildSpecs}}.
 
 %% internal functions

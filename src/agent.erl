@@ -91,10 +91,10 @@ init(#{conv_id:=Id}=Opts) ->
        State = #{api_key => Key,
          model => <<"gpt-6-luna">>,
          instructions =>
-           maps:get(instructions,
+           <<(maps:get(instructions,
                    Opts,
                     <<"You are a personal agent. Assist your users with whatever they "
-                      "ask you to do">>),
+                      "ask you to do">>))/binary, "\n You are running in a distributed multinode setup. When you crash you can be revived anywhere. You should not assume you are running in the same directory or environment. You should check. Interrupted commands are not safe to retry without verification unless they are idempotent.">>,
          turn => idle,
          pending => [],
          input => [],

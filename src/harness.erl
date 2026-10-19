@@ -2,7 +2,9 @@
 
 -export([main/1]).
 
--type state() :: #{conv := agent:conv() | none, agent => pid(), conv_id => binary() }.
+-type agent_status() :: {running, node()} | {interrupted, node()}.
+-type state() :: #{conv := agent:conv() | none, agent => pid(), conv_id => binary(),
+                   agents => [{binary(), agent_status()}]}.
 
 
 cli_spec() -> 
@@ -142,7 +144,16 @@ run_effect({open_conversation, Id}) ->
 run_effect({subscribe, AgentPid}) ->
   gen_server:cast(AgentPid, {subscribe, self()});
 run_effect({send_agent_msg, AgentPid, Text}) ->
-  gen_server:cast(AgentPid, {user, message, self(), unicode:characters_to_binary(Text)}).
+  gen_server:cast(AgentPid, {user, message, self(), unicode:characters_to_binary(Text)});
+run_effect(list_agents) ->
+  self() ! {agents, list_agents()}.
+
+-spec list_agents() -> [{binary(), agent_status()}].
+list_agents() ->
+  [{Id, case global:whereis_name({agent, Id}) of
+          Pid when is_pid(Pid) -> {running, node(Pid)};
+          undefined -> {interrupted, Owner}
+        end} || {Id, Owner} <- conversation:held()].
 
 
 update({agent_started, Id, Pid}, State)->
@@ -158,6 +169,8 @@ update({unqueued, AgentPid, []}, #{agent:=AgentPid}=State)->
 update({unqueued, AgentPid, Unqueued}, #{agent:=AgentPid}=State)->
   Taken = iolist_to_binary(lists:join(<<"\n">>, [M || {user, M} <- Unqueued])),
   {State#{text => Taken}, []};
+update({agents, Agents}, State) ->
+  {State#{agents => Agents}, []};
 update({text, Chars}, State) ->
   Text = maps:get(text, State, <<"">>),
   {State#{text => <<Text/binary, Chars/binary>>}, []};
@@ -169,7 +182,7 @@ update({key, backspace}, State) ->
       {State#{text => string:slice(Text, 0, string:length(Text) - 1)}, []}
   end;
 update({key, enter}, State0) ->
-  State = clear_error(State0),
+  State = maps:remove(agents, clear_error(State0)),
   case maps:get(text, State, <<"">>) of
     <<"">> ->
       {State, []};
@@ -195,7 +208,7 @@ loop(ViewPid, State) ->
 
 -spec render(state()) -> dynamic().
 render(#{conv := none} = State) ->
-  ["\e[2J\e[H", render_prompt(State)];
+  ["\e[2J\e[H", render_agents(maps:get(agents, State, none)), render_prompt(State)];
 render(#{conv := Conv} = State) ->
   #{history := History,
     pending := Pending,
@@ -209,7 +222,21 @@ render(#{conv := Conv} = State) ->
    render_pending(Pending),
    render_error(ConvError),
    render_error(maps:get(last_error, State, none)),
+   render_agents(maps:get(agents, State, none)),
    render_prompt(State)].
+
+render_agents(none) ->
+  [];
+render_agents([]) ->
+  <<"No agents\r\n">>;
+render_agents(Agents) ->
+  [<<"Agents:\r\n">>,
+   [[<<"  ">>, Id, <<"  ">>, agent_status(Status), <<"\r\n">>] || {Id, Status} <- Agents]].
+
+agent_status({running, Node}) ->
+  [<<"running on ">>, atom_to_binary(Node)];
+agent_status({interrupted, Node}) ->
+  [<<"interrupted (was on ">>, atom_to_binary(Node), <<")">>].
 
 render_prompt(State) ->
   [<<"> ">>,  crlf(maps:get(text, State, <<"">>))].
@@ -326,7 +353,11 @@ command(<<"quit">>, #{conv := #{history := History}, conv_id := Id}=State) ->
 command(<<"unqueue">>, #{agent := AgentPid}=State) ->
   {State#{text => <<"">>}, [{unqueue, AgentPid}]};
 command(<<"new">>, State) ->
-  {State#{text => <<"">>}, [{open_conversation, new}]};
+  {State#{text => <<"">>, conv => none}, [{open_conversation, new}]};
+command(<<"list">>, State) ->
+  {State#{text => <<"">>}, [list_agents]};
+command(<<"resume ", Id/binary>>, State) ->
+  {State#{text => <<"">>, conv=> none}, [{open_conversation, Id}]};
 command(Cmd, State) when is_binary(Cmd) ->
   {State#{last_error => {no_command, Cmd}}, []}.
 
