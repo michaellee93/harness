@@ -75,7 +75,8 @@ run(#{node_name := Name}=Opts)->
 
 usage(Reason) ->
        io:format(standard_error, "~ts~n~n~ts", [argparse:format_error(Reason), 
-                               argparse:help(cli_spec(), #{progname => harness})]).
+                               argparse:help(cli_spec(), #{progname => harness})]),
+       halt(1).
 
 report(normal, _Name) ->
   ok;
