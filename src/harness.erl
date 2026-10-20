@@ -143,6 +143,8 @@ run_effect({open_conversation, Id}) ->
   self() ! {agent_started, Id, Pid};
 run_effect({subscribe, AgentPid}) ->
   gen_server:cast(AgentPid, {subscribe, self()});
+run_effect({unsubscribe, AgentPid}) ->
+  gen_server:cast(AgentPid, {unsubscribe, self()});
 run_effect({send_agent_msg, AgentPid, Text}) ->
   gen_server:cast(AgentPid, {user, message, self(), unicode:characters_to_binary(Text)});
 run_effect(list_agents) ->
@@ -164,11 +166,15 @@ update({conv, AgentPid, NewConv}, #{conv:=ConvState, agent := AgentPid}=State)->
     OldConv -> maps:merge(OldConv, NewConv)
   end,
   {State#{conv=>Conv},[]};
+update({conv, _, _}, State)->
+  {State,[]};
 update({unqueued, AgentPid, []}, #{agent:=AgentPid}=State)->
   {State, []};
 update({unqueued, AgentPid, Unqueued}, #{agent:=AgentPid}=State)->
   Taken = iolist_to_binary(lists:join(<<"\n">>, [M || {user, M} <- Unqueued])),
   {State#{text => Taken}, []};
+update({unqueued, _, _}, State)->
+  {State,[]};
 update({agents, Agents}, State) ->
   {State#{agents => Agents}, []};
 update({text, Chars}, State) ->
@@ -352,12 +358,12 @@ command(<<"quit">>, #{conv := #{history := History}, conv_id := Id}=State) ->
                             end]};
 command(<<"unqueue">>, #{agent := AgentPid}=State) ->
   {State#{text => <<"">>}, [{unqueue, AgentPid}]};
-command(<<"new">>, State) ->
-  {State#{text => <<"">>, conv => none}, [{open_conversation, new}]};
+command(<<"new">>, #{agent := AgentPid}=State) ->
+  {maps:remove(agent, State#{text => <<"">>, conv => none}), [{unsubscribe, AgentPid}, {open_conversation, new}]};
 command(<<"list">>, State) ->
   {State#{text => <<"">>}, [list_agents]};
-command(<<"resume ", Id/binary>>, State) ->
-  {State#{text => <<"">>, conv=> none}, [{open_conversation, Id}]};
+command(<<"resume ", Id/binary>>, #{agent := AgentPid}=State) ->
+  {maps:remove(agent, State#{text => <<"">>, conv=> none}), [{unsubscribe, AgentPid}, {open_conversation, Id}]};
 command(Cmd, State) when is_binary(Cmd) ->
   {State#{last_error => {no_command, Cmd}}, []}.
 

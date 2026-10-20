@@ -29,7 +29,7 @@
 -type turn() :: idle | active_turn().
 -type entry() :: {user, term()} | {assistant, term()} | {tool_result, term(), term()}.
 
--type message() :: {user, message, pid(), binary()} | {subscribe, pid()} | {user, unqueue, pid()} | resume.
+-type message() :: {user, message, pid(), binary()} | {subscribe, pid()} | {unsubscribe, pid()} | {user, unqueue, pid()} | resume.
 -type state(Turn) ::
   #{api_key := term(),
     model := binary(),
@@ -64,6 +64,12 @@ cast({user, message, _From, Msg}, #{pending := Pending} = State) ->
 cast({user, unqueue, From}, #{pending := Pending} = State) ->
   From ! {unqueued, self(), lists:reverse(Pending)},
   State#{pending => []};
+cast({unsubscribe, Pid}, #{subscribers:=Subscribers}=State) when is_map_key(Pid, Subscribers)->
+  {Ref, Subs} = maps:take(Pid, Subscribers),
+  erlang:demonitor(Ref, [flush]),
+  State#{subscribers => Subs};
+cast({unsubscribe, _Pid}, State)->
+  State;
 cast({subscribe, Pid}, #{subscribers:=Subscribers}=State) when is_map_key(Pid, Subscribers)->
   State;
 cast({subscribe, Pid}, #{subscribers:=Subscribers}=State)->
