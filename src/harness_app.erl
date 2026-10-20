@@ -11,7 +11,6 @@
 
 start(_StartType, _StartArgs) ->
     ok = setup_mnesia(),
-    %ok = conversation:create_tables(),
     ok = conversation:wait_for_tables(),
     harness_sup:start_link().
 
@@ -20,32 +19,32 @@ stop(_State) ->
 
 %% internal functions
 setup_mnesia() ->
-  case [P || P <- peers(), net_adm:ping(P) =:= pong] of 
-    [] -> ok = disc_schema(),
-          conversation:create_tables();
-    Up -> join(Up)
-  end.
+    case [P || P <- peers(), net_adm:ping(P) =:= pong] of
+        [] ->
+            ok = disc_schema(),
+            conversation:create_tables();
+        Up ->
+            join(Up)
+    end.
 
-peers() -> 
-  {ok, Host} = inet:gethostname(),
-  [list_to_atom(N ++ "@" ++ Host) || N <- ["a", "b", "c"]] -- [node()].
+peers() ->
+    {ok, Host} = inet:gethostname(),
+    [list_to_atom(N ++ "@" ++ Host) || N <- ["a", "b", "c"]] -- [node()].
 
-join(Up) -> 
-  {ok, _} = mnesia:change_config(extra_db_nodes, Up),
-  ok = disc_schema(),
-  lists:foreach(fun add_copy/1, [entry, conversation]).
+join(Up) ->
+    {ok, _} = mnesia:change_config(extra_db_nodes, Up),
+    ok = disc_schema(),
+    lists:foreach(fun add_copy/1, [entry, conversation]).
 
-add_copy(Table) -> 
-  case mnesia:add_table_copy(Table, node(), disc_copies) of 
-    {atomic, ok} -> ok;
-    {aborted, {already_exists, Table, _}} -> ok
-  end.
+add_copy(Table) ->
+    case mnesia:add_table_copy(Table, node(), disc_copies) of
+        {atomic, ok} -> ok;
+        {aborted, {already_exists, Table, _}} -> ok
+    end.
 
-
-disc_schema() -> 
-  case mnesia:change_table_copy_type(schema, node(), disc_copies) of 
-    {atomic, ok} -> ok;
-    {aborted, {already_exists, schema, _, disc_copies}} -> ok;
-    Other -> {error, Other}
-  end.
-
+disc_schema() ->
+    case mnesia:change_table_copy_type(schema, node(), disc_copies) of
+        {atomic, ok} -> ok;
+        {aborted, {already_exists, schema, _, disc_copies}} -> ok;
+        Other -> {error, Other}
+    end.
