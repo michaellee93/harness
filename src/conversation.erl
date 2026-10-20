@@ -93,8 +93,9 @@ append(Id, Epoch, Messages) ->
                     [C] -> C;
                     _ -> mnesia:abort(not_found)
                 end,
+            Node = node(),
             case H#conversation.owner of
-                {_, Epoch} -> ok;
+                {Node, Epoch} -> ok;
                 _ -> mnesia:abort(fenced)
             end,
 
