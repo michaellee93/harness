@@ -26,6 +26,14 @@ cli_spec() ->
                 required => false
             },
             #{
+                name => provider,
+                long => "-provider",
+                short => $p,
+                help => "the llm provider for new conversations (openai, fake, ...)",
+                type => binary,
+                required => false
+            },
+            #{
                 name => headless,
                 long => "-headless",
                 short => $l,
@@ -47,6 +55,7 @@ main(Args) ->
 
 start(#{node_name := Name} = Opts) ->
     start_node(Name),
+    ok = set_provider(Opts),
     case application:ensure_all_started(harness) of
         {ok, _} ->
             run(Opts);
@@ -54,6 +63,22 @@ start(#{node_name := Name} = Opts) ->
             io:format(standard_error, "Could not start harness: ~p~n", [Reason]),
             halt(1)
     end.
+
+%% Loaded first so the .app env doesn't overwrite our choice.
+set_provider(#{provider := Name}) ->
+    ok = application:load(harness),
+    Providers = application:get_env(harness, providers, #{}),
+    case [P || P <- maps:keys(Providers), atom_to_binary(P) =:= Name] of
+        [Provider] ->
+            application:set_env(harness, default_provider, Provider);
+        [] ->
+            io:format(standard_error, "Unknown provider ~ts, expected one of ~p~n", [
+                Name, maps:keys(Providers)
+            ]),
+            halt(1)
+    end;
+set_provider(_) ->
+    ok.
 
 start_node(Name) ->
     application:set_env(kernel, net_ticktime, 4),

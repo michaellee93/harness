@@ -47,7 +47,7 @@ create_tables() ->
 
 new_id() -> binary:encode_hex(crypto:strong_rand_bytes(8), lowercase).
 
-create(Id, #{model := Model, instructions := Instructions}, Entries) ->
+create(Id, #{provider := Provider, model := Model, instructions := Instructions}, Entries) ->
     case
         mnesia:transaction(fun() ->
             case mnesia:read(conversation, Id, write) of
@@ -66,7 +66,7 @@ create(Id, #{model := Model, instructions := Instructions}, Entries) ->
 
                     mnesia:write(#conversation{
                         id = Id,
-                        model_kind = Model,
+                        model_kind = {Provider, Model},
                         next_seq = Next,
                         base_commit = none,
                         instructions = Instructions,
@@ -157,8 +157,11 @@ claim(Id) ->
     end.
 
 -spec to_map(tuple()) -> map().
-to_map(#conversation{id = Id, model_kind = Model, instructions = Instructions}) ->
-    #{id => Id, model => Model, instructions => Instructions}.
+to_map(#conversation{id = Id, model_kind = {Provider, Model}, instructions = Instructions}) ->
+    #{id => Id, provider => Provider, model => Model, instructions => Instructions};
+%% Stored before providers existed, when everything was OpenAI.
+to_map(#conversation{model_kind = Model} = C) when is_binary(Model) ->
+    to_map(C#conversation{model_kind = {openai, Model}}).
 
 release(Id, Epoch) ->
     case

@@ -31,7 +31,7 @@
     tool_results := [term()]
 }.
 -type turn() :: idle | active_turn().
--type entry() :: {user, term()} | {assistant, term()} | {tool_result, term(), term()}.
+-type entry() :: llm:entry().
 
 -type message() ::
     {user, message, pid(), binary()}
@@ -41,7 +41,7 @@
     | resume.
 -type state(Turn) ::
     #{
-        api_key := term(),
+        provider := llm:provider(),
         model := binary(),
         instructions := binary(),
         conv_id := binary(),
@@ -59,7 +59,7 @@
     {'DOWN', reference(), process, pid() | {atom(), node()}, term()}.
 
 -type info_message() ::
-    down() | openai:message() | {tool_cleanup, pid(), fun()} | {tool_timeout, pid()}.
+    down() | llm:message() | {tool_cleanup, pid(), fun()} | {tool_timeout, pid()}.
 
 %% user message
 -spec cast(message(), state()) -> state().
@@ -96,51 +96,53 @@ tools_in_progress(_) ->
 start_link(#{conv_id := Id} = Opts) ->
     gen_server:start_link({via, global, {?MODULE, Id}}, ?MODULE, Opts, []).
 
--spec init(#{conv_id := binary(), revive => boolean()}) ->
-    {ok, state()} | {stop, missing_api_key} | ignore.
+-spec init(#{
+    conv_id := binary(),
+    revive => boolean(),
+    provider => llm:provider(),
+    model => binary(),
+    instructions => binary()
+}) ->
+    {ok, state()} | ignore.
 init(#{conv_id := Id} = Opts) ->
-    case os:getenv("OPENAI_API_KEY") of
-        false ->
-            {stop, missing_api_key};
-        Key ->
-            process_flag(trap_exit, true),
-            State = #{
-                api_key => Key,
-                model => <<"gpt-6-luna">>,
-                instructions =>
+    process_flag(trap_exit, true),
+    Provider = maps:get(provider, Opts, llm:default_provider()),
+    State = #{
+        provider => Provider,
+        model => maps:get(model, Opts, llm:default_model(Provider)),
+        instructions =>
+            <<
+                (maps:get(
+                    instructions,
+                    Opts,
                     <<
-                        (maps:get(
-                            instructions,
-                            Opts,
-                            <<
-                                "You are a personal agent. Assist your users with whatever they "
-                                "ask you to do"
-                            >>
-                        ))/binary,
-                        "\n You are running in a distributed multinode setup. When you crash you can be revived anywhere. You should not assume you are running in the same directory or environment. You should check. Interrupted commands are not safe to retry without verification unless they are idempotent."
-                    >>,
-                turn => idle,
-                pending => [],
-                input => [],
-                history => [],
-                conv_id => Id,
-                epoch => unsaved,
-                error => none,
-                subscribers => #{}
-            },
-            NewState = load_existing_conversation(State),
-            case unfinished(maps:get(input, NewState)) of
+                        "You are a personal agent. Assist your users with whatever they "
+                        "ask you to do"
+                    >>
+                ))/binary,
+                "\n You are running in a distributed multinode setup. When you crash you can be revived anywhere. You should not assume you are running in the same directory or environment. You should check. Interrupted commands are not safe to retry without verification unless they are idempotent."
+            >>,
+        turn => idle,
+        pending => [],
+        input => [],
+        history => [],
+        conv_id => Id,
+        epoch => unsaved,
+        error => none,
+        subscribers => #{}
+    },
+    NewState = load_existing_conversation(State),
+    case unfinished(maps:get(input, NewState)) of
+        true ->
+            gen_server:cast(self(), resume),
+            {ok, NewState};
+        false ->
+            case maps:get(revive, Opts, false) of
                 true ->
-                    gen_server:cast(self(), resume),
-                    {ok, NewState};
+                    release_ownership(NewState),
+                    ignore;
                 false ->
-                    case maps:get(revive, Opts, false) of
-                        true ->
-                            release_ownership(NewState),
-                            ignore;
-                        false ->
-                            {ok, NewState}
-                    end
+                    {ok, NewState}
             end
     end.
 
@@ -207,17 +209,17 @@ to_conv({user, Msg}) ->
     [{user, Msg}];
 to_conv({tool_result, CallId, Result}) ->
     [{tool_result, CallId, iolist_to_binary(Result)}];
-to_conv({assistant, Response}) ->
-    [to_conv_output(O) || O <- openai:output(Response), element(1, O) =/= other].
+to_conv({assistant, Parts}) ->
+    [to_conv_part(P) || P <- Parts, element(1, P) =/= opaque].
 
-to_conv_output({text, Text}) ->
+to_conv_part({text, Text}) ->
     {assistant, Text};
-to_conv_output({function_call, CallId, Name, Args}) ->
+to_conv_part({tool_call, CallId, Name, Args}) ->
     {tool_call, CallId, Name, Args}.
 
-call_llm(#{api_key := Key} = State) ->
+call_llm(#{provider := Provider} = State) ->
     NewState = flush_to_history(State),
-    case openai:responses(request_params(NewState), #{api_key => Key, stream => true}) of
+    case llm:start(Provider, request(NewState)) of
         {ok, RequestPid} ->
             start_turn(RequestPid, NewState);
         {error, Reason} ->
@@ -247,43 +249,26 @@ set_args(CallId, Args, #{streaming := Streaming} = Turn) ->
     }.
 
 -spec info(info_message(), state()) -> state().
-%% openai failure
-info(
-    {openai, Pid, event, {response, failed}, Data},
-    #{turn := #{request_pid := Pid}} = State
-) ->
-    fail_turn({response_failed, Data}, State);
-info(
-    {openai, Pid, event, {response, incomplete}, Data},
-    #{turn := #{request_pid := Pid}} = State
-) ->
-    fail_turn({response_incomplete, Data}, State);
-info({openai, Pid, error, Reason}, #{turn := #{request_pid := Pid}} = State) ->
-    fail_turn({request_error, Reason}, State);
-%% openai delta
-info(
-    {openai, Pid, event, {response, output_text, delta}, #{<<"delta">> := Text}},
-    #{turn := #{request_pid := Pid} = Turn} = State
-) when is_binary(Text) ->
-    %To ! {msg, delta, Text},
+%% llm failure
+info({llm, Pid, {error, Reason}}, #{turn := #{request_pid := Pid}} = State) ->
+    fail_turn(Reason, State);
+%% llm delta
+info({llm, Pid, {text_delta, Text}}, #{turn := #{request_pid := Pid} = Turn} = State) ->
     State#{turn => add_delta(Turn, Text)};
-%% openai function
+%% llm tool call
 info(
-    {openai, Pid, event, {response, output_item, done}, {function_call, CallId, Name, Args}},
+    {llm, Pid, {tool_call_started, CallId, Name}},
+    #{turn := #{request_pid := Pid, streaming := Streaming} = Turn} = State
+) ->
+    State#{turn => Turn#{streaming => [{tool_call, CallId, Name, <<>>} | Streaming]}};
+info(
+    {llm, Pid, {tool_call, CallId, Name, Args}},
     #{turn := #{request_pid := Pid} = Turn} = State
 ) ->
     dispatch_tool(Name, CallId, Args, State#{turn => set_args(CallId, Args, Turn)});
-info(
-    {openai, Pid, event, {response, output_item, added}, Item},
-    #{turn := #{request_pid := Pid} = Turn} = State
-) ->
-    State#{turn => add_output(Item, Turn)};
-%% openai done
-info(
-    {openai, Pid, event, {response, completed}, #{<<"response">> := Response}},
-    #{turn := #{request_pid := Pid} = Turn} = State
-) ->
-    maybe_continue((push_history([{assistant, Response}], State))#{turn => Turn#{streaming => []}});
+%% llm done
+info({llm, Pid, {done, Parts}}, #{turn := #{request_pid := Pid} = Turn} = State) ->
+    maybe_continue((push_history([{assistant, Parts}], State))#{turn => Turn#{streaming => []}});
 %% tool results
 info(
     {'DOWN', _Ref, process, Pid, Exit},
@@ -363,19 +348,6 @@ fail_turn(Reason, #{turn := Turn} = S) ->
     cancel_tools(Turn),
     end_turn(S#{error => Reason}).
 
-msg_to_content({tool_result, CallId, Result}) ->
-    [
-        #{
-            type => <<"function_call_output">>,
-            call_id => CallId,
-            output => iolist_to_binary(Result)
-        }
-    ];
-msg_to_content({user, Msg}) ->
-    [#{role => <<"user">>, content => [#{type => <<"input_text">>, text => Msg}]}];
-msg_to_content({assistant, #{<<"output">> := OutputItems}}) ->
-    OutputItems.
-
 % continue
 -spec maybe_continue(state(active_turn())) -> state().
 maybe_continue(#{turn := Turn} = State) ->
@@ -430,41 +402,21 @@ complete_tool(Pid, #{tool_results := Results, tool_calls := Calls} = Turn, Exit)
         Call
     }.
 
-request_params(#{
-    model := Model,
-    instructions := Instructions,
-    input := Input
-}) ->
+-spec request(state()) -> llm:request().
+request(#{model := Model, instructions := Instructions, input := Input}) ->
     #{
         model => Model,
         instructions => Instructions,
-        input => lists:append([msg_to_content(Msg) || Msg <- lists:reverse(Input)]),
+        input => lists:reverse(Input),
         tools => [weather:tool()] ++ computer:tool()
     }.
 
--spec add_output(openai:item(), active_turn()) -> active_turn().
-add_output(message, #{streaming := Streaming} = Turn) ->
-    Turn#{streaming => [{assistant, <<>>} | Streaming]};
-add_output(
-    {function_call, CallId, Name, _Args},
-    #{streaming := Streaming} = Turn
-) ->
-    Turn#{streaming => [{tool_call, CallId, Name, <<>>} | Streaming]};
-add_output(_Msg, Turn) ->
-    Turn.
-
+%% Text after a tool call starts a new assistant item.
 -spec add_delta(active_turn(), binary()) -> active_turn().
+add_delta(#{streaming := [{assistant, Msg} | Rest]} = Turn, Delta) ->
+    Turn#{streaming => [{assistant, <<Msg/binary, Delta/binary>>} | Rest]};
 add_delta(#{streaming := Streaming} = Turn, Delta) ->
-    case Streaming of
-        [{tool_call, _, _, _} | _] ->
-            Turn;
-        [{assistant, Msg} | Rest] ->
-            Turn#{streaming => [{assistant, <<Msg/binary, Delta/binary>>} | Rest]};
-        [] ->
-            Turn#{streaming => [{assistant, <<Delta/binary>>}]};
-        _ ->
-            Turn
-    end.
+    Turn#{streaming => [{assistant, Delta} | Streaming]}.
 
 handle_call(_Msg, _From, State) -> {reply, ok, State}.
 
@@ -501,9 +453,10 @@ load_existing_conversation(#{conv_id := Id} = State) ->
     case conversation:claim(Id) of
         {ok, Epoch} ->
             {ok, C, E} = conversation:load(Id),
-            Input = lists:reverse(E),
+            Input = lists:reverse([upgrade_entry(Entry) || Entry <- E]),
             Loaded = State#{
                 epoch => Epoch,
+                provider => maps:get(provider, C),
                 model => maps:get(model, C),
                 input => Input,
                 instructions => maps:get(instructions, C),
@@ -516,10 +469,17 @@ load_existing_conversation(#{conv_id := Id} = State) ->
             exit(Reason)
     end.
 
+%% Conversations stored before the llm behaviour hold OpenAI's raw response.
+-spec upgrade_entry(term()) -> entry().
+upgrade_entry({assistant, Response}) when is_map(Response) ->
+    {assistant, llm_openai:parts(Response)};
+upgrade_entry(Entry) ->
+    Entry.
+
 write_history(#{conv_id := Id, epoch := unsaved} = State, Entries) ->
     {ok, {_, Epoch}} = conversation:create(
         Id,
-        #{model => maps:get(model, State), instructions => maps:get(instructions, State)},
+        maps:with([provider, model, instructions], State),
         lists:reverse(Entries)
     ),
     State#{epoch => Epoch};
@@ -531,8 +491,8 @@ interrupt_unanswered(#{input := Input} = State) ->
     Answered = [CallId || {tool_result, CallId, _} <- Input],
     Calls = [
         CallId
-     || {assistant, Response} <- Input,
-        {function_call, CallId, _, _} <- openai:output(Response)
+     || {assistant, Parts} <- Input,
+        {tool_call, CallId, _, _} <- Parts
     ],
     push_history(
         [

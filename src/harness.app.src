@@ -4,8 +4,18 @@
     {registered, []},
     {mod, {harness_app, []}},
     {applications, [kernel, stdlib, ssl, inets, mnesia]},
-    {env, []},
-    {modules, [agent, computer, harness_app, harness_sup, openai, run, weather]},
+    {env, [
+        {default_provider, openai},
+        {providers, #{
+            openai => #{
+                module => llm_openai,
+                api_key_env => "OPENAI_API_KEY",
+                model => <<"gpt-6-luna">>
+            },
+            fake => #{module => llm_fake, model => <<"fake">>}
+        }}
+    ]},
+    {modules, []},
     {licenses, ["Apache-2.0"]},
     {links, []}
 ]}.

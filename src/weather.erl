@@ -3,7 +3,6 @@
 -export([tool/0, get_weather/1]).
 
 -define(WEATHER_TOOL, #{
-    type => <<"function">>,
     name => <<"get_weather">>,
     description => <<"Get the current weather">>,
     parameters =>
@@ -12,8 +11,7 @@
             properties => #{city => #{type => <<"string">>}},
             required => [<<"city">>],
             additionalProperties => false
-        },
-    strict => true
+        }
 }).
 
 tool() ->

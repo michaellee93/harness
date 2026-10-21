@@ -5,7 +5,6 @@
 tool() ->
     [
         #{
-            type => <<"function">>,
             name => <<"bash">>,
             description => <<"Run a bash command on the computer">>,
             parameters =>
@@ -14,8 +13,7 @@ tool() ->
                     properties => #{command => #{type => <<"string">>}},
                     required => [<<"command">>],
                     additionalProperties => false
-                },
-            strict => true
+                }
         }
     ].
 
