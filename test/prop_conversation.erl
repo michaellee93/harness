@@ -27,6 +27,27 @@ prop_conversation() ->
         )
     ).
 
+prop_conversation_par() ->
+    ?SETUP(
+        fun() ->
+            setup(),
+            fun teardown/0
+        end,
+        ?FORALL(
+            Cmds,
+            parallel_commands(?MODULE),
+            begin
+                {atomic, ok} = mnesia:clear_table(conversation),
+                {atomic, ok} = mnesia:clear_table(entry),
+                {Seq, Par, Result} = run_parallel_commands(?MODULE, Cmds),
+                ?WHENFAIL(
+                    io:format("Seq: ~p~nPar: ~p~nResult: ~p~n", [Seq, Par, Result]),
+                    aggregate(par_outcomes(Cmds, Seq, Par), Result =:= ok)
+                )
+            end
+        )
+    ).
+
 initial_state() -> #{}.
 
 %% What the real call should return, given the model before it.
@@ -120,6 +141,10 @@ outcomes(Cmds, History) ->
 
 outcome({error, Reason}) -> Reason;
 outcome(_) -> ok.
+
+par_outcomes({SeqCmds, _}, Seq, Par) ->
+    outcomes(SeqCmds, Seq) ++
+        [{F, outcome(Res)} || Branch <- Par, {{set, _, {call, conversation, F, _}}, Res} <- Branch].
 
 %%%setup and teardown
 
