@@ -18,6 +18,10 @@
 
 -export([start/2, cancel/1, respond/1]).
 
+-ifdef(TEST).
+-export([chunks/2]).
+-endif.
+
 -spec start(llm:request(), llm:config()) -> {ok, pid()}.
 start(Request, Config) ->
     Owner = self(),
