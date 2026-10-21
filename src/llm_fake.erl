@@ -68,10 +68,12 @@ chunks(<<>>, _Size) ->
 chunks(Bin, Size) when byte_size(Bin) =< Size ->
     [Bin];
 chunks(Bin, Size) ->
-    <<Chunk:Size/binary, Rest/binary>> = Bin,
+    Chunk = string:slice(Bin, 0, Size),
+    <<Chunk:(byte_size(Chunk))/binary, Rest/binary>> = Bin,
     [Chunk | chunks(Rest, Size)].
 
 -spec respond(llm:request()) -> [llm:part()] | {error, term()}.
+
 respond(#{input := Input}) ->
     %% Unique within a conversation, and the same on every replay.
     CallId = <<"call_", (integer_to_binary(length(Input)))/binary>>,
