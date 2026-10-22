@@ -9,6 +9,10 @@
 
 -export([start/2, stop/1]).
 
+-ifdef(TEST).
+-export([setup_mnesia/0]).
+-endif.
+
 start(_StartType, _StartArgs) ->
     ok = setup_mnesia(),
     ok = conversation:wait_for_tables(),
@@ -29,7 +33,8 @@ setup_mnesia() ->
 
 peers() ->
     {ok, Host} = inet:gethostname(),
-    [list_to_atom(N ++ "@" ++ Host) || N <- ["a", "b", "c"]] -- [node()].
+    Names = application:get_env(harness, peers, ["a", "b", "c"]),
+    [list_to_atom(N ++ "@" ++ Host) || N <- Names] -- [node()].
 
 join(Up) ->
     {ok, _} = mnesia:change_config(extra_db_nodes, Up),
