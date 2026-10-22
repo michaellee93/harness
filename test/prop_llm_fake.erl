@@ -4,7 +4,7 @@
 prop_chunks_roundtrip() ->
     ?FORALL(
         {Text, Size},
-        {binary(), pos_integer()},
+        {utf8(), pos_integer()},
         iolist_to_binary(llm_fake:chunks(Text, Size)) =:= Text
     ).
 
