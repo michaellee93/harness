@@ -2,12 +2,18 @@
 
 -export([main/1]).
 
+-ifdef(TEST).
+-export([update/2, render/1]).
+-endif.
+
 -type agent_status() :: {running, node()} | {interrupted, node()}.
 -type state() :: #{
     conv := agent:conv() | none,
     agent => pid(),
     conv_id => binary(),
-    agents => [{binary(), agent_status()}]
+    agents => [{binary(), agent_status()}],
+    text => binary(),
+    last_error => {no_command, binary()} | not_connected
 }.
 
 cli_spec() ->
@@ -208,8 +214,9 @@ update({conv, _, _}, State) ->
 update({unqueued, AgentPid, []}, #{agent := AgentPid} = State) ->
     {State, []};
 update({unqueued, AgentPid, Unqueued}, #{agent := AgentPid} = State) ->
-    Taken = iolist_to_binary(lists:join(<<"\n">>, [M || {user, M} <- Unqueued])),
-    {State#{text => Taken}, []};
+    Taken = [M || {user, M} <- Unqueued],
+    Draft = [T || T <- [maps:get(text, State, <<"">>)], T =/= <<"">>],
+    {State#{text => iolist_to_binary(lists:join(<<"\n">>, Taken ++ Draft))}, []};
 update({unqueued, _, _}, State) ->
     {State, []};
 update({agents, Agents}, State) ->
@@ -232,10 +239,19 @@ update({key, enter}, State0) ->
         <<"/", Cmd/binary>> ->
             command(Cmd, State);
         Text ->
-            {State#{text => <<"">>}, [{send_agent_msg, maps:get(agent, State), Text}]}
+            case State of
+                #{agent := AgentPid} ->
+                    {State#{text => <<"">>}, [{send_agent_msg, AgentPid, Text}]};
+                %% the agent hasn't started yet, keep the draft
+                _ ->
+                    {State#{last_error => not_connected}, []}
+            end
     end;
+%% unlike /unqueue, keep whatever is in the prompt
+update({key, up}, #{agent := AgentPid} = State) ->
+    {State, [{unqueue, AgentPid}]};
 update({key, up}, State) ->
-    command(<<"unqueue">>, State);
+    {State, []};
 update({key, _}, State) ->
     {State, []}.
 
@@ -441,6 +457,8 @@ clear_error(State) ->
 
 error_to_binary({no_command, Cmd}) when is_binary(Cmd) ->
     <<"no ", Cmd/binary, " command">>;
+error_to_binary(not_connected) ->
+    <<"not connected to an agent yet">>;
 error_to_binary(E) ->
     unicode:characters_to_binary(
         io_lib:format("~0tp", [E])

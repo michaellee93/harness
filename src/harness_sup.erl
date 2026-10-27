@@ -53,6 +53,20 @@ init([]) ->
 
             % Identifies this child to the supervisor.
             #{
+                id => healer,
+                % Starts healer:start_link().
+                start => {healer, start_link, []},
+                % Restarts healer whenever it exits.
+                restart => permanent,
+                % 5 seconds to shutdown
+                shutdown => 5000,
+                % Marks the child as a worker (gen_server).
+                type => worker,
+                modules => [healer]
+            },
+
+            % Identifies this child to the supervisor.
+            #{
                 id => reviver,
                 % Starts reviver:start_link().
                 start => {reviver, start_link, []},

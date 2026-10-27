@@ -38,6 +38,11 @@ revive(Id) ->
             logger:warning("could not revive ~ts: ~p", [Id, Reason])
     end.
 
-handle_cast(_, State) -> {noreply, State}.
+%% mnesia restarted under us (see healer).
+handle_cast(resubscribe, State) ->
+    {ok, _} = mnesia:subscribe(system),
+    {noreply, State};
+handle_cast(_, State) ->
+    {noreply, State}.
 
 handle_call(_, _, State) -> {reply, ok, State}.
